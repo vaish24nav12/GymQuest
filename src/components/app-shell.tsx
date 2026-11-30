@@ -111,8 +111,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [setSubscription]);
 
   useEffect(() => {
-    document.documentElement.dataset.reducedMotion = reducedMotion ? "true" : "false";
-  }, [reducedMotion]);
+    if (!isAuthenticated || isDemo) return;
+    const hydrate = useGymStore.getState().hydrateFromCloud;
+    void hydrate();
+  }, [isAuthenticated, isDemo]);
 
   // Apply the preference, follow the OS when set to System, and keep the
   // browser chrome colour in step. The pre-paint script does the first frame.

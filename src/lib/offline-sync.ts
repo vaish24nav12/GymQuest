@@ -4,7 +4,7 @@
 
 export type SyncOperation = {
   id: string;
-  type: "save-exercise" | "unsave-exercise" | "save-preference" | "save-routine";
+  type: "save-exercise" | "unsave-exercise" | "save-preference" | "save-routine" | "save-workout-session" | "save-exercise-history";
   exerciseId?: string;
   saved?: boolean;
   payload?: Record<string, unknown>;
@@ -94,11 +94,41 @@ export function createOperation(exerciseId: string, saved: boolean, userId: stri
   };
 }
 
+export function createWorkoutSessionOperation(payload: Record<string, unknown>, userId: string = "anonymous"): SyncOperation {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    type: "save-workout-session",
+    payload,
+    userId,
+    createdAt: Date.now(),
+    attempts: 0,
+  };
+}
+
+export function createExerciseHistoryOperation(payload: Record<string, unknown>, userId: string = "anonymous"): SyncOperation {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    type: "save-exercise-history",
+    payload,
+    userId,
+    createdAt: Date.now(),
+    attempts: 0,
+  };
+}
+
 export function dedupeQueue(queue: SyncOperation[]): SyncOperation[] {
-  // Keep only the latest operation per user+exercise (or user+type for non-exercise ops).
   const latest = new Map<string, SyncOperation>();
   for (const op of queue) {
-    const key = `${op.userId}:${op.exerciseId ?? op.type}`;
+    let key: string;
+    if (op.type === "save-exercise" || op.type === "unsave-exercise") {
+      key = `${op.userId}:ex:${op.exerciseId}`;
+    } else if (op.type === "save-workout-session") {
+      key = `${op.userId}:ws:${op.payload?.title ?? op.id}`;
+    } else if (op.type === "save-exercise-history") {
+      key = `${op.userId}:eh:${op.payload?.exerciseId ?? ""}:${op.payload?.sessionId ?? ""}`;
+    } else {
+      key = `${op.userId}:${op.type}`;
+    }
     const prev = latest.get(key);
     if (!prev || op.createdAt > prev.createdAt) latest.set(key, op);
   }
@@ -163,4 +193,28 @@ export async function clearQueue(): Promise<void> {
     return;
   }
   try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
+}
+
+export async function executeOperation(op: SyncOperation): Promise<{ ok: boolean; error?: string }> {
+  const endpoint =
+    op.type === "save-exercise" || op.type === "unsave-exercise" ? "/api/saved-exercises" :
+    op.type === "save-preference" ? "/api/preferences" :
+    op.type === "save-routine" ? "/api/routines" :
+    op.type === "save-workout-session" ? "/api/workout-sessions" :
+    op.type === "save-exercise-history" ? "/api/exercise-history" : null;
+  if (!endpoint) return { ok: false, error: "unknown_type" };
+  try {
+    let body: Record<string, unknown> = {};
+    if (op.type === "save-exercise" || op.type === "unsave-exercise") {
+      body = { exerciseId: op.exerciseId, saved: op.saved ?? op.type === "save-exercise" };
+    } else {
+      body = op.payload ?? {};
+    }
+    const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (res.ok) return { ok: true };
+    if (res.status === 401) return { ok: false, error: "unauthenticated" };
+    return { ok: false, error: `http_${res.status}` };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "network" };
+  }
 }

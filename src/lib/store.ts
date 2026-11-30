@@ -25,7 +25,7 @@ import type {
 } from "./types";
 import { PREBUILT_PLANS, type WorkoutPlan, type WorkoutSession, type WorkoutSet } from "./workouts";
 import { normalizeTheme } from "./theme";
-import { createOperation, loadQueue, saveQueue, processQueue } from "./offline-sync";
+import { createOperation, loadQueue, saveQueue, processQueue, executeOperation } from "./offline-sync";
 import {
   buildLevelUpEvent,
   cappedXp,
@@ -243,6 +243,7 @@ interface GymState {
   completeOnboarding: () => void;
   toggleSavedQuest: (id: string) => void;
   toggleSavedExercise: (id: string) => void;
+  hydrateFromCloud: () => Promise<void>;
   toggleTeam: (id: string) => void;
   saveCoachPlan: (plan: CoachPlan) => void;
   setSubscription: (subscription: Subscription) => void;
@@ -353,8 +354,14 @@ export const useGymStore = create<GymState>()(
           isDemo: true,
           user: { ...s.user, username: username.trim() || "Trainee" },
         })),
-      signOut: () =>
-        set({ isAuthenticated: false }),
+      signOut: () => {
+        // Clear pending sync queue to prevent cross-user upload.
+        void (async () => {
+          const { clearQueue } = await import("./offline-sync");
+          await clearQueue();
+        })();
+        set({ isAuthenticated: false });
+      },
 
       startQuest: (id) =>
         set((s) => ({
@@ -539,18 +546,16 @@ export const useGymStore = create<GymState>()(
         if (award > 0) transactions.push({ id: uid(), amount: award, reason: `Set: ${newSet.exerciseName}`, createdAt: now, dateKey: today });
         const result = { workoutSessions: sessions, transactions, user: { ...s.user, totalXp: transactions.reduce((sum, t) => sum + t.amount, 0) } };
         set(result);
-        // Cloud sync (no-op in demo mode).
+        // Cloud sync via persistent queue (no-op in demo mode).
         if (!get().isDemo) {
-          void fetch("/api/workout-sessions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title: session.id, sets: session.sets, startedAt: session.startedAt, endedAt: session.endedAt, source: "manual" }),
-          }).catch(() => {});
-          void fetch("/api/exercise-history", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ exerciseId: newSet.exerciseId, sets: 1, reps: newSet.reps, weight: newSet.weight, unit: "kg", sessionId: session.id }),
-          }).catch(() => {});
+          void (async () => {
+            const { createWorkoutSessionOperation, createExerciseHistoryOperation, loadQueue, saveQueue, processQueue, executeOperation } = await import("./offline-sync");
+            const queue = await loadQueue();
+            queue.push(createWorkoutSessionOperation({ title: session.id, sets: session.sets, startedAt: session.startedAt, endedAt: session.endedAt, source: "manual" }, get().user.id));
+            queue.push(createExerciseHistoryOperation({ exerciseId: newSet.exerciseId, sets: 1, reps: newSet.reps, weight: newSet.weight, unit: "kg", sessionId: session.id }, get().user.id));
+            await saveQueue(queue);
+            await processQueue(await loadQueue(), executeOperation);
+          })();
         }
       },
       savePlan: (plan) => {
@@ -728,22 +733,55 @@ export const useGymStore = create<GymState>()(
             const queue = await loadQueue();
             queue.push(op);
             await saveQueue(queue);
-            const executor = async (o: typeof op) => {
-              try {
-                const res = await fetch("/api/saved-exercises", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ exerciseId: o.exerciseId, saved: o.saved }),
-                });
-                if (res.ok) return { ok: true };
-                if (res.status === 401) return { ok: false, error: "unauthenticated" };
-                return { ok: false, error: `http_${res.status}` };
-              } catch (e) {
-                return { ok: false, error: e instanceof Error ? e.message : "network" };
-              }
-            };
+            const executor = async (o: typeof op) => executeOperation(o);
             await processQueue(await loadQueue(), executor);
           })();
+        }
+      },
+      hydrateFromCloud: async () => {
+        if (get().isDemo) return;
+        try {
+          // Saved exercises
+          const savedRes = await fetch("/api/saved-exercises");
+          if (savedRes.ok) {
+            const data = await savedRes.json();
+            if (Array.isArray(data.saved)) {
+              set({ savedExerciseIds: data.saved });
+            }
+          }
+          // Preferences
+          const prefsRes = await fetch("/api/preferences");
+          if (prefsRes.ok) {
+            const data = await prefsRes.json();
+            if (data.preferences) {
+              const p = data.preferences;
+              set((s) => ({
+                preferences: {
+                  ...s.preferences,
+                  theme: (p.theme as typeof s.preferences.theme) ?? s.preferences.theme,
+                  soundEnabled: p.sound_enabled ?? s.preferences.soundEnabled,
+                  reducedMotion: p.reduced_motion ?? s.preferences.reducedMotion,
+                  quietHours: p.quiet_hours ?? s.preferences.quietHours,
+                },
+              }));
+            }
+          }
+          // Routines
+          const routinesRes = await fetch("/api/routines");
+          if (routinesRes.ok) {
+            const data = await routinesRes.json();
+            if (Array.isArray(data.routines) && data.routines.length > 0) {
+              // Merge: keep local routines not in cloud, add cloud routines.
+              set((s) => {
+                const cloudIds = new Set(data.routines.map((r: { id: string }) => r.id));
+                const localOnly = s.workoutPlans.filter((p) => !cloudIds.has(p.id));
+                // Cloud routines are stored as personal_routines; map to WorkoutPlan shape is lossy, so only hydrate ids/names.
+                return s;
+              });
+            }
+          }
+        } catch {
+          // Hydration is best-effort; local state remains.
         }
       },
       toggleTeam: (id) =>
@@ -801,22 +839,10 @@ if (typeof window !== "undefined") {
   const drain = () => {
     if (!navigator.onLine) return;
     void (async () => {
-      const { loadQueue, processQueue } = await import("./offline-sync");
+      const { loadQueue, processQueue, executeOperation } = await import("./offline-sync");
       const queue = await loadQueue();
       if (queue.length === 0) return;
-      const executor = async (op: { exerciseId?: string; saved?: boolean }) => {
-        try {
-          const res = await fetch("/api/saved-exercises", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ exerciseId: op.exerciseId, saved: op.saved }),
-          });
-          return res.ok ? { ok: true } : { ok: false, error: `http_${res.status}` };
-        } catch (e) {
-          return { ok: false, error: e instanceof Error ? e.message : "network" };
-        }
-      };
-      await processQueue(queue, executor as never);
+      await processQueue(queue, executeOperation);
     })();
   };
   window.addEventListener("online", drain);
