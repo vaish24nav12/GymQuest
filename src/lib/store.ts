@@ -25,6 +25,7 @@ import type {
 } from "./types";
 import { PREBUILT_PLANS, type WorkoutPlan, type WorkoutSession, type WorkoutSet } from "./workouts";
 import { normalizeTheme } from "./theme";
+import { createOperation, loadQueue, saveQueue, processQueue, isOnline } from "./offline-sync";
 import {
   buildLevelUpEvent,
   cappedXp,
@@ -687,15 +688,29 @@ export const useGymStore = create<GymState>()(
             ? s.savedExerciseIds.filter((x) => x !== id)
             : [...s.savedExerciseIds, id],
         }));
-        // Cloud sync (no-op in demo mode or when Supabase is unconfigured).
+        // Cloud sync (no-op in demo mode). Uses a persistent queue with retries.
         if (!get().isDemo) {
-          void fetch("/api/saved-exercises", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ exerciseId: id, saved: nextSaved }),
-          }).catch(() => {
-            // Local state is preserved; sync will be retried on next load.
-          });
+          void (async () => {
+            const op = createOperation(id, nextSaved);
+            const queue = await loadQueue();
+            queue.push(op);
+            await saveQueue(queue);
+            const executor = async (o: typeof op) => {
+              try {
+                const res = await fetch("/api/saved-exercises", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ exerciseId: o.exerciseId, saved: o.saved }),
+                });
+                if (res.ok) return { ok: true };
+                if (res.status === 401) return { ok: false, error: "unauthenticated" };
+                return { ok: false, error: `http_${res.status}` };
+              } catch (e) {
+                return { ok: false, error: e instanceof Error ? e.message : "network" };
+              }
+            };
+            await processQueue(await loadQueue(), executor);
+          })();
         }
       },
       toggleTeam: (id) =>
@@ -747,3 +762,55 @@ export const useLevel = () => {
   const totalXp = useGymStore((s) => s.user.totalXp);
   return computeLevel(totalXp);
 };
+
+// Drain the offline sync queue on reconnect (client only).
+if (typeof window !== "undefined") {
+  const drain = () => {
+    if (!navigator.onLine) return;
+    void (async () => {
+      const { loadQueue, processQueue } = await import("./offline-sync");
+      const queue = await loadQueue();
+      if (queue.length === 0) return;
+      const executor = async (op: { exerciseId: string; saved: boolean }) => {
+        try {
+          const res = await fetch("/api/saved-exercises", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ exerciseId: op.exerciseId, saved: op.saved }),
+          });
+          return res.ok ? { ok: true } : { ok: false, error: `http_${res.status}` };
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : "network" };
+        }
+      };
+      await processQueue(queue, executor as never);
+    })();
+  };
+  window.addEventListener("online", drain);
+  // Attempt a drain on initial load.
+  setTimeout(drain, 2000);
+}
+
+// Drain the offline sync queue on reconnection (client only).
+if (typeof window !== "undefined") {
+  const drain = async () => {
+    const queue = await loadQueue();
+    if (queue.length === 0) return;
+    const executor = async (op: { exerciseId: string; saved: boolean }) => {
+      try {
+        const res = await fetch("/api/saved-exercises", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ exerciseId: op.exerciseId, saved: op.saved }),
+        });
+        return res.ok ? { ok: true } : { ok: false, error: `http_${res.status}` };
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : "network" };
+      }
+    };
+    await processQueue(queue, executor);
+  };
+  window.addEventListener("online", () => void drain());
+  // Initial drain on load.
+  setTimeout(() => void drain(), 1000);
+}
