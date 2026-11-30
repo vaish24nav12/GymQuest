@@ -679,12 +679,25 @@ export const useGymStore = create<GymState>()(
             ? s.savedQuestIds.filter((x) => x !== id)
             : [...s.savedQuestIds, id],
         })),
-      toggleSavedExercise: (id) =>
+      toggleSavedExercise: (id) => {
+        const currentlySaved = get().savedExerciseIds.includes(id);
+        const nextSaved = !currentlySaved;
         set((s) => ({
-          savedExerciseIds: s.savedExerciseIds.includes(id)
+          savedExerciseIds: currentlySaved
             ? s.savedExerciseIds.filter((x) => x !== id)
             : [...s.savedExerciseIds, id],
-        })),
+        }));
+        // Cloud sync (no-op in demo mode or when Supabase is unconfigured).
+        if (!get().isDemo) {
+          void fetch("/api/saved-exercises", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ exerciseId: id, saved: nextSaved }),
+          }).catch(() => {
+            // Local state is preserved; sync will be retried on next load.
+          });
+        }
+      },
       toggleTeam: (id) =>
         set((s) => ({
           joinedTeamIds: s.joinedTeamIds.includes(id)

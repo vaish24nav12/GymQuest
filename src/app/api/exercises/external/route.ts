@@ -1,21 +1,16 @@
 import { NextResponse } from "next/server";
+import { rateLimit, clientKey } from "@/lib/rate-limit";
 
-interface WgerTranslation {
-  name?: string;
-  description?: string;
-}
-interface WgerExercise {
-  id: number;
-  category?: { name?: string };
-  equipment?: { name?: string }[];
-  translations?: WgerTranslation[];
-  images?: { image?: string }[];
-}
+interface WgerTranslation { name?: string; description?: string; }
+interface WgerExercise { id: number; category?: { name?: string }; equipment?: { name?: string }[]; translations?: WgerTranslation[]; images?: { image?: string }[]; }
 
 const stripHtml = (value = "") => value.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 
-/** Open, key-free exercise data from wger (https://wger.de). */
 export async function GET(request: Request) {
+  const rl = rateLimit(`exercises-external:${clientKey(request)}`, 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "RATE_LIMITED", retryAfter: Math.ceil((rl.resetAt - Date.now()) / 1000) }, { status: 429 });
+  }
   const { searchParams } = new URL(request.url);
   const q = (searchParams.get("q") ?? "").toLowerCase().trim();
   const limit = Math.min(12, Math.max(1, Number(searchParams.get("limit") ?? 8)));
