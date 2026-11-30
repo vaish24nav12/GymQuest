@@ -4,9 +4,11 @@
 
 export type SyncOperation = {
   id: string;
-  type: "save-exercise" | "unsave-exercise";
-  exerciseId: string;
-  saved: boolean;
+  type: "save-exercise" | "unsave-exercise" | "save-preference" | "save-routine";
+  exerciseId?: string;
+  saved?: boolean;
+  payload?: Record<string, unknown>;
+  userId: string;
   createdAt: number;
   attempts: number;
   lastError?: string;
@@ -80,23 +82,25 @@ export async function saveQueue(queue: SyncOperation[]): Promise<void> {
   }
 }
 
-export function createOperation(exerciseId: string, saved: boolean): SyncOperation {
+export function createOperation(exerciseId: string, saved: boolean, userId: string = "anonymous"): SyncOperation {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     type: saved ? "save-exercise" : "unsave-exercise",
     exerciseId,
     saved,
+    userId,
     createdAt: Date.now(),
     attempts: 0,
   };
 }
 
 export function dedupeQueue(queue: SyncOperation[]): SyncOperation[] {
-  // Keep only the latest operation per exerciseId.
+  // Keep only the latest operation per user+exercise (or user+type for non-exercise ops).
   const latest = new Map<string, SyncOperation>();
   for (const op of queue) {
-    const prev = latest.get(op.exerciseId);
-    if (!prev || op.createdAt > prev.createdAt) latest.set(op.exerciseId, op);
+    const key = `${op.userId}:${op.exerciseId ?? op.type}`;
+    const prev = latest.get(key);
+    if (!prev || op.createdAt > prev.createdAt) latest.set(key, op);
   }
   return [...latest.values()].sort((a, b) => a.createdAt - b.createdAt);
 }

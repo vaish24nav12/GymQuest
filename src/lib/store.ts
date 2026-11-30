@@ -506,7 +506,16 @@ export const useGymStore = create<GymState>()(
           };
         }),
 
-      updatePreferences: (patch) => set((s) => ({ preferences: { ...s.preferences, ...patch } })),
+      updatePreferences: (patch) => {
+        set((s) => ({ preferences: { ...s.preferences, ...patch } }));
+        if (!get().isDemo) {
+          void fetch("/api/preferences", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          }).catch(() => {});
+        }
+      },
       updatePrivacy: (patch) =>
         set((s) => ({ preferences: { ...s.preferences, privacy: { ...s.preferences.privacy, ...patch } } })),
       updateNotificationPrefs: (patch) =>
@@ -529,7 +538,16 @@ export const useGymStore = create<GymState>()(
         if (award > 0) transactions.push({ id: uid(), amount: award, reason: `Set: ${set.exerciseName}`, createdAt: now, dateKey: today });
         return { workoutSessions: sessions, transactions, user: { ...s.user, totalXp: transactions.reduce((sum, t) => sum + t.amount, 0) } };
       }),
-      savePlan: (plan) => set((s) => ({ workoutPlans: [plan, ...s.workoutPlans.filter((p) => p.id !== plan.id)] })),
+      savePlan: (plan) => {
+        set((s) => ({ workoutPlans: [plan, ...s.workoutPlans.filter((p) => p.id !== plan.id)] }));
+        if (!get().isDemo) {
+          void fetch("/api/routines", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: plan.id, name: plan.name, description: plan.goal, exercises: plan.days }),
+          }).catch(() => {});
+        }
+      },
       setActivePlan: (activePlanId) => set({ activePlanId }),
       updateTrainingProfile: (patch) => set((s) => ({ trainingProfile: { ...s.trainingProfile, ...patch } })),
       updateWorkoutSettings: (patch) =>
@@ -691,7 +709,7 @@ export const useGymStore = create<GymState>()(
         // Cloud sync (no-op in demo mode). Uses a persistent queue with retries.
         if (!get().isDemo) {
           void (async () => {
-            const op = createOperation(id, nextSaved);
+            const op = createOperation(id, nextSaved, get().user.id);
             const queue = await loadQueue();
             queue.push(op);
             await saveQueue(queue);
@@ -771,7 +789,7 @@ if (typeof window !== "undefined") {
       const { loadQueue, processQueue } = await import("./offline-sync");
       const queue = await loadQueue();
       if (queue.length === 0) return;
-      const executor = async (op: { exerciseId: string; saved: boolean }) => {
+      const executor = async (op: { exerciseId?: string; saved?: boolean }) => {
         try {
           const res = await fetch("/api/saved-exercises", {
             method: "POST",
@@ -791,26 +809,3 @@ if (typeof window !== "undefined") {
   setTimeout(drain, 2000);
 }
 
-// Drain the offline sync queue on reconnection (client only).
-if (typeof window !== "undefined") {
-  const drain = async () => {
-    const queue = await loadQueue();
-    if (queue.length === 0) return;
-    const executor = async (op: { exerciseId: string; saved: boolean }) => {
-      try {
-        const res = await fetch("/api/saved-exercises", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ exerciseId: op.exerciseId, saved: op.saved }),
-        });
-        return res.ok ? { ok: true } : { ok: false, error: `http_${res.status}` };
-      } catch (e) {
-        return { ok: false, error: e instanceof Error ? e.message : "network" };
-      }
-    };
-    await processQueue(queue, executor);
-  };
-  window.addEventListener("online", () => void drain());
-  // Initial drain on load.
-  setTimeout(() => void drain(), 1000);
-}
