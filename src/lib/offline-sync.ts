@@ -151,7 +151,16 @@ export async function processQueue(
   return { queue: finalQueue, status };
 }
 
-export function isOnline(): boolean {
-  if (typeof navigator === "undefined") return true;
-  return navigator.onLine;
+export async function clearQueue(): Promise<void> {
+  const db = await openDB();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    return;
+  }
+  try { localStorage.removeItem(LS_KEY); } catch { /* ignore */ }
 }

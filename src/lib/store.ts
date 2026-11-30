@@ -25,7 +25,7 @@ import type {
 } from "./types";
 import { PREBUILT_PLANS, type WorkoutPlan, type WorkoutSession, type WorkoutSet } from "./workouts";
 import { normalizeTheme } from "./theme";
-import { createOperation, loadQueue, saveQueue, processQueue, isOnline } from "./offline-sync";
+import { createOperation, loadQueue, saveQueue, processQueue } from "./offline-sync";
 import {
   buildLevelUpEvent,
   cappedXp,
@@ -524,20 +524,35 @@ export const useGymStore = create<GymState>()(
         })),
       updateRecommender: (patch) => set((s) => ({ recommender: { ...s.recommender, ...patch } })),
       updateProfile: (patch) => set((s) => ({ user: { ...s.user, ...patch } })),
-      logSet: (input) => set((s) => {
+      logSet: (input) => {
         const now = new Date().toISOString();
-        const set: WorkoutSet = { ...input, id: uid(), completedAt: now };
+        const s = get();
+        const newSet: WorkoutSet = { ...input, id: uid(), completedAt: now };
         const sessions = [...s.workoutSessions];
         const today = dateKey();
         let session = sessions.find((x) => x.id.startsWith("live-") && x.startedAt.slice(0, 10) === today);
         if (!session) { session = { id: `live-${uid()}`, startedAt: now, endedAt: now, sets: [] }; sessions.unshift(session); }
-        session.sets.push(set);
+        session.sets.push(newSet);
         session.endedAt = now;
         const transactions = [...s.transactions];
         const award = cappedXp(4, transactions);
-        if (award > 0) transactions.push({ id: uid(), amount: award, reason: `Set: ${set.exerciseName}`, createdAt: now, dateKey: today });
-        return { workoutSessions: sessions, transactions, user: { ...s.user, totalXp: transactions.reduce((sum, t) => sum + t.amount, 0) } };
-      }),
+        if (award > 0) transactions.push({ id: uid(), amount: award, reason: `Set: ${newSet.exerciseName}`, createdAt: now, dateKey: today });
+        const result = { workoutSessions: sessions, transactions, user: { ...s.user, totalXp: transactions.reduce((sum, t) => sum + t.amount, 0) } };
+        set(result);
+        // Cloud sync (no-op in demo mode).
+        if (!get().isDemo) {
+          void fetch("/api/workout-sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: session.id, sets: session.sets, startedAt: session.startedAt, endedAt: session.endedAt, source: "manual" }),
+          }).catch(() => {});
+          void fetch("/api/exercise-history", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ exerciseId: newSet.exerciseId, sets: 1, reps: newSet.reps, weight: newSet.weight, unit: "kg", sessionId: session.id }),
+          }).catch(() => {});
+        }
+      },
       savePlan: (plan) => {
         set((s) => ({ workoutPlans: [plan, ...s.workoutPlans.filter((p) => p.id !== plan.id)] }));
         if (!get().isDemo) {
