@@ -5,7 +5,7 @@ Date: 2026-12-01
 ## 1. Tooling attempted
 
 - Production build: `pnpm build` (Next.js 16.4.6, Turbopack).
-- Lighthouse 13.0.1 installed; **run executed** against the production server
+- Lighthouse 13.6.0 installed; **run executed** against the production server
   (`pnpm start` on demo build) at `http://localhost:3000` (navigation mode, Lighthouse
   chrome via the Playwright-installed Chromium binary).
 - Bundle analysis was not run.
@@ -70,8 +70,8 @@ hydration cost) was not part of this phase's mandate and is recommended for a fo
 
 ## 5. Residual items
 
-- Cold-start, hitch, bundle-size and Lighthouse scores were not measured. Now measured: see
-  section 4. Bundle analysis was not run.
+- Lighthouse categories and metrics are measured (section 4); bundle analysis was not run.
+- Cold-start and hitch metrics on a physical device were not measured.
 - Re-check the session/history pagination against an account with > 500 sessions once
   live data exists.
 - Re-run Lighthouse against the real (Supabase-configured) build before any production

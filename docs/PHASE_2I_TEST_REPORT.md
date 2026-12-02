@@ -106,8 +106,12 @@ Interim notes from the verification loop (kept for the record):
 
 - `pnpm typecheck` → 0 errors
 - `pnpm test` → 17 files, 144 tests passed
-- `pnpm build` → succeeded on rebuilds (Turbopack); final build exit 0
+- `pnpm build` → succeeded on rebuilds (Turbopack); final build with the restored
+  Supabase env → exit 0
 - `pnpm audit` → no known vulnerabilities
 - `npx playwright test --list` → 36 tests discovered (12 smoke + 6 axe × chromium + mobile)
 - `npx playwright test` → **36 passed, 0 failed** (final full run, both projects)
-- Lighthouse → run in progress (see performance report)
+- `pnpm audit` → initially flagged 14 dev-only advisories under `lighthouse@13.0.1`;
+  cleared by upgrading Lighthouse to 13.6.0 (`pnpm audit` → no known vulnerabilities)
+- Lighthouse 13.6.0 → **exit 0**: Performance 0.30, Accessibility 1.00, Best Practices
+  0.96, SEO 1.00 (full metrics in the performance report)

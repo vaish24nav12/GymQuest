@@ -7,7 +7,8 @@ Date: 2026-12-01
 - `@axe-core/playwright` 4.11.0 installed and wired into `e2e/a11y.spec.ts` (6 pages:
   `/`, `/exercises`, `/exercises/goblet-squat`, `/workouts`, `/settings`, `/auth`).
   Serious/critical violations fail the spec.
-- Lighthouse 13.0.1 installed; no Lighthouse run executed (see performance report).
+- Lighthouse 13.6.0 installed; **run executed** against the production server
+  (`pnpm start`, demo build) at `http://localhost:3000` (see performance report).
 
 ## 2. Changes made in this phase
 
@@ -55,19 +56,29 @@ final green run has no outstanding serious violations on the scanned surfaces.
 
 ## 6. Lighthouse
 
-Not executed (no Lighthouse score run against a completed build). Run against a running
-production server: `pnpm build && pnpm start && npx lighthouse http://localhost:3000 --output=json`.
+Executed against the running production server (demo build):
+
+```
+CHROME_PATH=/root/.cache/ms-playwright/chromium-1255/chrome-linux-arm64/chrome \
+  npx lighthouse http://localhost:3000 \
+  --output=json --output-path=/tmp/opencode/lighthouse-home.json \
+  --chrome-flags="--headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage"
+```
+
+Result: **exit 0**, Lighthouse 13.6.0. Accessibility category score **1.00** (100).
+Full category and metric results are recorded in `docs/PHASE_2I_PERFORMANCE_REPORT.md`.
 
 ## 7. Residual items (not fixed, not blocking)
 
-- Lighthouse scores (Performance/Accessibility/Best Practices/SEO) were not measured;
-  no fabricated scores are recorded.
+- Lighthouse accessibility was measured (1.00); the performance category is weak (0.30)
+  and is tracked in the performance report as a follow-up, not an accessibility defect.
 - Keyboard-only walkthrough of the new sync card's three buttons was not performed
-  against a live build; the buttons are native `<button>` elements with visible focus
-  styles, so behaviour follows the existing pattern.
+  manually; the buttons are native `<button>` elements with visible focus styles, and
+  axe reports no keyboard/focus violations on the scanned surfaces.
 
 ## 8. Verdict
 
 No accessibility regression introduced by Phase 2I code. Live axe evidence: 6/6 passed on
-the scanned surfaces after fixes; Lighthouse not executed. No new high-severity
-violations remain at the time of the final axe run.
+the scanned surfaces after fixes (on both chromium and mobile projects in the full run).
+Lighthouse accessibility score: **1.00**. No new high-severity violations remain at the
+time of the final axe run.

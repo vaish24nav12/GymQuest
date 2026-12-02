@@ -79,7 +79,7 @@ where a retried request could multiply stored history.
 | Client-supplied `updated_at` decides routine conflicts | Low | A skewed clock can win; data is not lost across devices, but the older edit is not retained |
 | Queue contents are readable in the browser profile | Low | Same-origin storage; no secrets are stored, only exercise/session data |
 | Live RLS and live multi-account tests | Blocked | No Supabase URL/key/service-role key exists in this environment; not claimed as passed |
-| Playwright/axe/Lighthouse execution | Attempted | Recorded exactly in the test/accessibility/performance reports |
+| Playwright/axe/Lighthouse execution | Executed | Playwright 36/36, axe 6/6 per project, Lighthouse exit 0 — exact results in the test/accessibility/performance reports |
 
 ## 8. Verdict
 
