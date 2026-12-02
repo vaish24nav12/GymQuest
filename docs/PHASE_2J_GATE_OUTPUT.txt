@@ -1,0 +1,56 @@
+GymQuest — Phase 2J final gate output
+Date: 2026-12-02
+Baseline commit before this milestone's docs: b72c486
+Environment: live .env.local, production build, Node 22, Linux arm64
+
+$ pnpm typecheck
+> tsc --noEmit
+exit 0 (no diagnostics)
+
+$ pnpm test
+Test Files  17 passed (17)
+Tests       144 passed (144)
+Duration    22.78s
+exit 0
+
+$ pnpm audit --prod
+No known vulnerabilities found
+exit 0
+
+$ pnpm build
+✓ Generating static pages using 7 workers (34/34) in 8.8s
+Finalizing page optimization ...
+exit 0
+34 routes total: static pages, dynamic pages (/exercises/[id], /routines/[slug],
+/session/[id]), 14 dynamic API routes, and the proxy
+
+$ PLAYWRIGHT_BASE_URL=http://localhost:3000 pnpm exec playwright test --reporter=list
+36 tests using 1 worker (chromium + mobile)
+16 passed, 20 failed
+Duration 15.3m
+exit 1
+Note: failures are demo-mode assumptions against a live-auth server; see
+docs/PHASE_2J_E2E_REPORT.md. The 12 passing axe tests all scanned /auth after redirect.
+
+$ npx lighthouse http://localhost:3000/auth --preset=desktop
+Performance 42 | Accessibility 100 | Best practices 96 | SEO 91
+FCP 0.7s | LCP 4.0s | TBT 2250ms | CLS 0 | SI 2.9s | TTI 5.0s
+
+$ npx lighthouse http://localhost:3000/auth  (mobile preset)
+Performance 36 | Accessibility 100 | Best practices 96 | SEO 91
+FCP 1.9s | LCP 17.0s | TBT 9370ms | CLS 0 | SI 8.4s
+
+axe-core 4.11.0, authenticated, 9 routes x desktop 1280 + mobile 390:
+- /profile desktop: serious color-contrast (4 nodes), serious link-in-text-block (1 node)
+- / and /progress desktop: moderate landmark-unique
+- every mobile route: moderate landmark-one-main + region (4 nodes)
+- all other route/viewport pairs: clean
+
+Live probes (see individual reports):
+- PostgREST schema: 26 tables, 3 RPCs; 4 Phase 2 tables absent (PGRST205)
+- activity_sessions lacks sets, client_id, updated_at
+- user_preferences theme constraint rejects light/dark/system (23514)
+- RLS: 0 cross-user rows, 0 rows affected on cross-user update/delete
+- E2E live auth: sign-in succeeds; redirect lands on /auth?next=%2F (3/3)
+- offline cold start: no service worker registration; reload fails
+- hydration: persisted hydrating=true never clears
