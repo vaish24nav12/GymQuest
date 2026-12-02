@@ -6,7 +6,7 @@
  *
  * Usage: SUPABASE_ACCESS_TOKEN=sbpat_... node scripts/apply-schema.mjs
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -20,7 +20,16 @@ const env = Object.fromEntries(
 
 const token = process.env.SUPABASE_ACCESS_TOKEN;
 const projectRef = new URL(env.NEXT_PUBLIC_SUPABASE_URL).hostname.split(".")[0];
-const sql = readFileSync(resolve(root, "supabase/schema.sql"), "utf8");
+const migrationsDir = resolve(root, "supabase/migrations");
+const migrationFiles = readdirSync(migrationsDir)
+  .filter((name) => name.endsWith(".sql"))
+  .sort();
+// schema.sql first, then migrations in filename order. Every file is idempotent.
+const sql = [
+  readFileSync(resolve(root, "supabase/schema.sql"), "utf8"),
+  ...migrationFiles.map((name) => readFileSync(resolve(migrationsDir, name), "utf8")),
+].join("\n\n");
+console.log(`Applying schema.sql + ${migrationFiles.length} migration(s): ${migrationFiles.join(", ")}`);
 
 if (!token) {
   console.error("Missing SUPABASE_ACCESS_TOKEN. Create a PAT at https://supabase.com/dashboard/account/tokens");

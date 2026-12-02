@@ -23,9 +23,10 @@ import type {
   CoachPlan,
   TrainingProfile,
 } from "./types";
-import { PREBUILT_PLANS, type WorkoutPlan, type WorkoutSession, type WorkoutSet } from "./workouts";
+import { EXERCISE_GUIDES, PREBUILT_PLANS, type WorkoutPlan, type WorkoutSession, type WorkoutSet } from "./workouts";
 import { normalizeTheme } from "./theme";
-import { createOperation, loadQueue, saveQueue, processQueue, executeOperation } from "./offline-sync";
+import { createOperation, createPreferenceOperation, createRoutineOperation, createWorkoutSessionOperation, createExerciseHistoryOperation, clearQueue, loadQueue, saveQueue, processQueue, executeOperation, queueStats, retryFailedOperations, type SyncOperation, type SyncStatus } from "./offline-sync";
+import { mergeSessions, mergeSavedExercises, mergePreferences, mergeRoutines, pendingKeysFromQueue, sessionsFromHistory, sessionFromRow, type ServerSessionRow, type ServerHistoryRow, type ServerRoutineRow } from "./sync-merge";
 import {
   buildLevelUpEvent,
   cappedXp,
@@ -139,6 +140,8 @@ function initialState() {
     workoutSessions: [] as WorkoutSession[],
     workoutPlans: PREBUILT_PLANS as WorkoutPlan[],
     activePlanId: "strength-foundation" as string | null,
+    deletedRoutineIds: [] as string[],
+    sync: { ...INITIAL_SYNC },
     trainingProfile: {
       goal: "strength",
       equipment: "gym",
@@ -160,6 +163,30 @@ function initialState() {
 
 type PrefKey = keyof UserPreferences;
 type PartialPrefs = Partial<Pick<UserPreferences, PrefKey>>;
+
+export interface SyncState {
+  status: SyncStatus;
+  pending: number;
+  failed: number;
+  parked: number;
+  blocked: number;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  hydrating: boolean;
+  hydratedFor: string | null;
+}
+
+const INITIAL_SYNC: SyncState = {
+  status: "idle",
+  pending: 0,
+  failed: 0,
+  parked: 0,
+  blocked: 0,
+  lastSyncedAt: null,
+  lastError: null,
+  hydrating: false,
+  hydratedFor: null,
+};
 
 interface GymState {
   isAuthenticated: boolean;
@@ -191,6 +218,8 @@ interface GymState {
   workoutSessions: WorkoutSession[];
   workoutPlans: WorkoutPlan[];
   activePlanId: string | null;
+  deletedRoutineIds: string[];
+  sync: SyncState;
   trainingProfile: TrainingProfile;
   communityContributions: number;
 
@@ -243,7 +272,12 @@ interface GymState {
   completeOnboarding: () => void;
   toggleSavedQuest: (id: string) => void;
   toggleSavedExercise: (id: string) => void;
-  hydrateFromCloud: () => Promise<void>;
+  hydrateFromCloud: (options?: { force?: boolean }) => Promise<void>;
+  refreshSync: () => Promise<void>;
+  flushQueue: () => Promise<void>;
+  retryFailedSync: () => Promise<void>;
+  setAuthUser: (user: { id: string; email?: string; username?: string }) => void;
+  removePlan: (id: string) => void;
   toggleTeam: (id: string) => void;
   saveCoachPlan: (plan: CoachPlan) => void;
   setSubscription: (subscription: Subscription) => void;
@@ -343,6 +377,51 @@ function applyRewards(
   };
 }
 
+/** Fetch every page of a paginated list endpoint, with a hard page bound. */
+async function fetchPages<T>(
+  url: (offset: number) => string,
+  key: string,
+): Promise<{ rows: T[]; error?: string }> {
+  const rows: T[] = [];
+  let offset = 0;
+  for (let page = 0; page < 10; page += 1) {
+    const res = await fetch(url(offset));
+    if (!res.ok) return { rows, error: `http_${res.status}` };
+    const data = await res.json();
+    const batch: T[] = Array.isArray(data?.[key]) ? data[key] : [];
+    rows.push(...batch);
+    const next = data?.nextOffset;
+    if (next === null || next === undefined) break;
+    const parsed = Number(next);
+    if (!Number.isFinite(parsed) || parsed <= offset) break;
+    offset = parsed;
+  }
+  return { rows };
+}
+
+/** Queue stats projected into persisted sync state. */
+function syncSnapshot(queue: SyncOperation[], userId: string): Partial<SyncState> {
+  const stats = queueStats(queue, userId);
+  const status: SyncStatus = stats.failed > 0 ? "error" : stats.pending > 0 ? "idle" : "success";
+  return { ...stats, status };
+}
+
+const exerciseNameFor = (exerciseId: string) =>
+  EXERCISE_GUIDES.find((guide) => guide.id === exerciseId)?.name ?? exerciseId;
+
+/**
+ * Queue a preference patch. Preference operations dedupe to one per account, so a new
+ * patch is merged into the payload already waiting rather than replacing it.
+ */
+async function pushPreferencePatch(userId: string, patch: Record<string, unknown>): Promise<void> {
+  const queue = await loadQueue();
+  const existing = queue.find((op) => op.type === "save-preference" && op.userId === userId);
+  const merged = { ...(existing?.payload ?? {}), ...patch };
+  const next = queue.filter((op) => op !== existing);
+  next.push(createPreferenceOperation(merged, userId));
+  await saveQueue(next);
+}
+
 export const useGymStore = create<GymState>()(
   persist(
     (set, get) => ({
@@ -353,14 +432,99 @@ export const useGymStore = create<GymState>()(
           isAuthenticated: true,
           isDemo: true,
           user: { ...s.user, username: username.trim() || "Trainee" },
+          sync: { ...s.sync, hydratedFor: null },
         })),
       signOut: () => {
-        // Clear pending sync queue to prevent cross-user upload.
+        // The durable queue is deliberately left in place. It belongs to the account that
+        // created it, so signing out parks those operations instead of destroying them.
+        // Account-scoped draining (see flushQueue) guarantees they can never be executed
+        // under another user's session.
         void (async () => {
-          const { clearQueue } = await import("./offline-sync");
-          await clearQueue();
+          try {
+            const { createClient, supabaseConfigured } = await import("./supabase/client");
+            if (supabaseConfigured) await createClient()?.auth.signOut();
+          } catch {
+            // Best effort: local sign-out still completes.
+          }
         })();
-        set({ isAuthenticated: false });
+        set({ ...initialState(), isAuthenticated: false, isDemo: true, levelUp: null });
+      },
+      setAuthUser: ({ id, email, username }) => {
+        const previous = get().user.id;
+        set((s) => ({
+          isAuthenticated: true,
+          isDemo: false,
+          user: {
+            ...s.user,
+            id,
+            email: email ?? s.user.email,
+            username: username ?? s.user.username,
+          },
+          sync: { ...s.sync, hydratedFor: previous === id ? s.sync.hydratedFor : null },
+        }));
+        void get().refreshSync();
+      },
+      refreshSync: async () => {
+        const { user, isDemo, isAuthenticated } = get();
+        if (isDemo || !isAuthenticated) {
+          set({ sync: { ...INITIAL_SYNC } });
+          return;
+        }
+        const queue = await loadQueue();
+        set((s) => ({ sync: { ...s.sync, ...syncSnapshot(queue, user.id) } }));
+      },
+      flushQueue: async () => {
+        const { user, isDemo, isAuthenticated } = get();
+        if (isDemo || !isAuthenticated) return;
+        const userId = user.id;
+        // Placeholder identity: never execute (and never cross-post) until Supabase has
+        // given us the real account id.
+        if (!userId || userId === "demo-user") {
+          set((s) => ({ sync: { ...s.sync, status: "blocked", lastError: "identity_unresolved" } }));
+          return;
+        }
+        const queue = await loadQueue();
+        const result = await processQueue(
+          queue,
+          executeOperation,
+          (status) => set((s) => ({ sync: { ...s.sync, status } })),
+          { userId },
+        );
+        set((s) => ({
+          sync: {
+            ...s.sync,
+            ...syncSnapshot(result.queue, userId),
+            status: result.status,
+            lastSyncedAt: result.status === "success" ? new Date().toISOString() : s.sync.lastSyncedAt,
+            lastError:
+              result.queue.find((op) => op.userId === userId && op.lastError)?.lastError ?? null,
+          },
+        }));
+      },
+      retryFailedSync: async () => {
+        const { user } = get();
+        const queue = await loadQueue();
+        await saveQueue(retryFailedOperations(queue, user.id));
+        await get().flushQueue();
+      },
+      removePlan: (id) => {
+        const plan = get().workoutPlans.find((p) => p.id === id);
+        set((s) => ({
+          workoutPlans: s.workoutPlans.filter((p) => p.id !== id),
+          activePlanId: s.activePlanId === id ? null : s.activePlanId,
+          deletedRoutineIds: [...new Set([...s.deletedRoutineIds, id])],
+        }));
+        if (!get().isDemo && plan?.custom) {
+          void (async () => {
+            const userId = get().user.id;
+            const queue = await loadQueue();
+            queue.push(
+              createRoutineOperation({ clientId: id, deleted: true, updatedAt: new Date().toISOString() }, userId),
+            );
+            await saveQueue(queue);
+            await get().flushQueue();
+          })();
+        }
       },
 
       startQuest: (id) =>
@@ -516,19 +680,32 @@ export const useGymStore = create<GymState>()(
       updatePreferences: (patch) => {
         set((s) => ({ preferences: { ...s.preferences, ...patch } }));
         if (!get().isDemo) {
-          void fetch("/api/preferences", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(patch),
-          }).catch(() => {});
+          void (async () => {
+            await pushPreferencePatch(get().user.id, { ...patch });
+            await get().flushQueue();
+          })();
         }
       },
-      updatePrivacy: (patch) =>
-        set((s) => ({ preferences: { ...s.preferences, privacy: { ...s.preferences.privacy, ...patch } } })),
-      updateNotificationPrefs: (patch) =>
-        set((s) => ({
-          preferences: { ...s.preferences, notifications: { ...s.preferences.notifications, ...patch } },
-        })),
+      updatePrivacy: (patch) => {
+        const privacy = { ...get().preferences.privacy, ...patch };
+        set((s) => ({ preferences: { ...s.preferences, privacy } }));
+        if (!get().isDemo) {
+          void (async () => {
+            await pushPreferencePatch(get().user.id, { privacy });
+            await get().flushQueue();
+          })();
+        }
+      },
+      updateNotificationPrefs: (patch) => {
+        const notifications = { ...get().preferences.notifications, ...patch };
+        set((s) => ({ preferences: { ...s.preferences, notifications } }));
+        if (!get().isDemo) {
+          void (async () => {
+            await pushPreferencePatch(get().user.id, { notifications });
+            await get().flushQueue();
+          })();
+        }
+      },
       updateRecommender: (patch) => set((s) => ({ recommender: { ...s.recommender, ...patch } })),
       updateProfile: (patch) => set((s) => ({ user: { ...s.user, ...patch } })),
       logSet: (input) => {
@@ -546,26 +723,76 @@ export const useGymStore = create<GymState>()(
         if (award > 0) transactions.push({ id: uid(), amount: award, reason: `Set: ${newSet.exerciseName}`, createdAt: now, dateKey: today });
         const result = { workoutSessions: sessions, transactions, user: { ...s.user, totalXp: transactions.reduce((sum, t) => sum + t.amount, 0) } };
         set(result);
-        // Cloud sync via persistent queue (no-op in demo mode).
+        // Cloud sync via the persistent, account-scoped queue (no-op in demo mode).
         if (!get().isDemo) {
+          const sessionId = session.id;
+          const sessionSets = session.sets;
+          const startedAt = session.startedAt;
+          const endedAt = session.endedAt;
+          const planName = session.planName;
           void (async () => {
-            const { createWorkoutSessionOperation, createExerciseHistoryOperation, loadQueue, saveQueue, processQueue, executeOperation } = await import("./offline-sync");
+            const userId = get().user.id;
             const queue = await loadQueue();
-            queue.push(createWorkoutSessionOperation({ title: session.id, sets: session.sets, startedAt: session.startedAt, endedAt: session.endedAt, source: "manual" }, get().user.id));
-            queue.push(createExerciseHistoryOperation({ exerciseId: newSet.exerciseId, sets: 1, reps: newSet.reps, weight: newSet.weight, unit: "kg", sessionId: session.id }, get().user.id));
+            queue.push(
+              createWorkoutSessionOperation(
+                {
+                  clientId: sessionId,
+                  title: planName ?? "Workout",
+                  sets: sessionSets,
+                  startedAt,
+                  endedAt,
+                  source: "manual",
+                },
+                userId,
+              ),
+            );
+            queue.push(
+              createExerciseHistoryOperation(
+                {
+                  clientId: newSet.id,
+                  sessionId,
+                  exerciseId: newSet.exerciseId,
+                  exerciseName: newSet.exerciseName,
+                  sets: 1,
+                  reps: newSet.reps,
+                  weight: newSet.weight,
+                  unit: "kg",
+                  performedAt: now,
+                  completedAt: now,
+                },
+                userId,
+              ),
+            );
             await saveQueue(queue);
-            await processQueue(await loadQueue(), executeOperation);
+            await get().flushQueue();
           })();
         }
       },
       savePlan: (plan) => {
-        set((s) => ({ workoutPlans: [plan, ...s.workoutPlans.filter((p) => p.id !== plan.id)] }));
+        const updatedAt = new Date().toISOString();
+        set((s) => ({
+          workoutPlans: [{ ...plan, updatedAt }, ...s.workoutPlans.filter((p) => p.id !== plan.id)],
+          deletedRoutineIds: s.deletedRoutineIds.filter((id) => id !== plan.id),
+        }));
         if (!get().isDemo) {
-          void fetch("/api/routines", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: plan.id, name: plan.name, description: plan.goal, exercises: plan.days }),
-          }).catch(() => {});
+          void (async () => {
+            const userId = get().user.id;
+            const queue = await loadQueue();
+            queue.push(
+              createRoutineOperation(
+                {
+                  clientId: plan.id,
+                  name: plan.name,
+                  description: plan.goal,
+                  exercises: plan.days,
+                  updatedAt,
+                },
+                userId,
+              ),
+            );
+            await saveQueue(queue);
+            await get().flushQueue();
+          })();
         }
       },
       setActivePlan: (activePlanId) => set({ activePlanId }),
@@ -726,63 +953,139 @@ export const useGymStore = create<GymState>()(
             ? s.savedExerciseIds.filter((x) => x !== id)
             : [...s.savedExerciseIds, id],
         }));
-        // Cloud sync (no-op in demo mode). Uses a persistent queue with retries.
+        // Cloud sync (no-op in demo mode). Uses a persistent, account-scoped queue.
         if (!get().isDemo) {
           void (async () => {
-            const op = createOperation(id, nextSaved, get().user.id);
+            const userId = get().user.id;
+            const op = createOperation(id, nextSaved, userId);
             const queue = await loadQueue();
             queue.push(op);
             await saveQueue(queue);
-            const executor = async (o: typeof op) => executeOperation(o);
-            await processQueue(await loadQueue(), executor);
+            await get().flushQueue();
           })();
         }
       },
-      hydrateFromCloud: async () => {
-        if (get().isDemo) return;
+      hydrateFromCloud: async (options) => {
+        const { isDemo, isAuthenticated, user } = get();
+        if (isDemo || !isAuthenticated) return;
+        const userId = user.id;
+        // Before Supabase identity is resolved the local id is a placeholder. Never
+        // hydrate or write under it, because it would be shared by every account.
+        if (!userId || userId === "demo-user") return;
+        if (get().sync.hydrating) return;
+        if (!options?.force && get().sync.hydratedFor === userId) return;
+
+        set((s) => ({ sync: { ...s.sync, hydrating: true, lastError: null } }));
+        const errors: string[] = [];
+
+        // Drain first so operations made on this device are part of the snapshot and
+        // so the pending key set below reflects what remains.
+        await get().flushQueue();
+        const pending = pendingKeysFromQueue(await loadQueue(), userId);
+
+        // Saved exercises — cloud is authoritative for ids with no queued toggle.
         try {
-          // Saved exercises
-          const savedRes = await fetch("/api/saved-exercises");
-          if (savedRes.ok) {
-            const data = await savedRes.json();
+          const res = await fetch("/api/saved-exercises");
+          if (res.ok) {
+            const data = await res.json();
             if (Array.isArray(data.saved)) {
-              set({ savedExerciseIds: data.saved });
+              set((s) => ({ savedExerciseIds: mergeSavedExercises(s.savedExerciseIds, data.saved as string[], pending) }));
             }
+          } else {
+            errors.push(`saved_exercises:http_${res.status}`);
           }
-          // Preferences
-          const prefsRes = await fetch("/api/preferences");
-          if (prefsRes.ok) {
-            const data = await prefsRes.json();
+        } catch {
+          errors.push("saved_exercises:network");
+        }
+
+        // Preferences — a queued local write wins over the server copy.
+        try {
+          const res = await fetch("/api/preferences");
+          if (res.ok) {
+            const data = await res.json();
             if (data.preferences) {
-              const p = data.preferences;
+              set((s) => ({ preferences: mergePreferences(s.preferences, data.preferences as Record<string, unknown>, pending) }));
+            }
+          } else {
+            errors.push(`preferences:http_${res.status}`);
+          }
+        } catch {
+          errors.push("preferences:network");
+        }
+
+        // Personal routines — merge by id, honour tombstones and pending writes.
+        try {
+          const res = await fetch("/api/routines");
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data.routines)) {
               set((s) => ({
-                preferences: {
-                  ...s.preferences,
-                  theme: (p.theme as typeof s.preferences.theme) ?? s.preferences.theme,
-                  soundEnabled: p.sound_enabled ?? s.preferences.soundEnabled,
-                  reducedMotion: p.reduced_motion ?? s.preferences.reducedMotion,
-                  quietHours: p.quiet_hours ?? s.preferences.quietHours,
-                },
+                workoutPlans: mergeRoutines(
+                  s.workoutPlans,
+                  data.routines as ServerRoutineRow[],
+                  pending,
+                  new Set(s.deletedRoutineIds),
+                ).items,
               }));
             }
+          } else {
+            errors.push(`routines:http_${res.status}`);
           }
-          // Routines
-          const routinesRes = await fetch("/api/routines");
-          if (routinesRes.ok) {
-            const data = await routinesRes.json();
-            if (Array.isArray(data.routines) && data.routines.length > 0) {
-              // Merge: keep local routines not in cloud, add cloud routines.
-              set((s) => {
-                const cloudIds = new Set(data.routines.map((r: { id: string }) => r.id));
-                const localOnly = s.workoutPlans.filter((p) => !cloudIds.has(p.id));
-                // Cloud routines are stored as personal_routines; map to WorkoutPlan shape is lossy, so only hydrate ids/names.
-                return s;
-              });
+        } catch {
+          errors.push("routines:network");
+        }
+
+        // Workout sessions — paginated, union of sets by set id.
+        try {
+          const { rows, error } = await fetchPages<ServerSessionRow>(
+            (offset) => `/api/workout-sessions?limit=200&offset=${offset}`,
+            "sessions",
+          );
+          if (error) {
+            errors.push(`workout_sessions:${error}`);
+          } else {
+            const cloud = rows.map(sessionFromRow);
+            set((s) => ({ workoutSessions: mergeSessions(s.workoutSessions, cloud, pending).items }));
+          }
+        } catch {
+          errors.push("workout_sessions:network");
+        }
+
+        // Exercise history — paginated. Rows whose session is missing are rebuilt into
+        // a session so progress and analytics keep working for legacy data.
+        try {
+          const { rows, error } = await fetchPages<ServerHistoryRow>(
+            (offset) => `/api/exercise-history?limit=200&offset=${offset}`,
+            "history",
+          );
+          if (error) {
+            errors.push(`exercise_history:${error}`);
+          } else {
+            // Rebuild only for sessions that still have no sets stored (legacy rows).
+            const existingIds = new Set(
+              get()
+                .workoutSessions.filter((session) => session.sets.length > 0)
+                .map((session) => session.id),
+            );
+            const rebuilt = sessionsFromHistory(rows, existingIds, exerciseNameFor);
+            if (rebuilt.length > 0) {
+              set((s) => ({ workoutSessions: mergeSessions(s.workoutSessions, rebuilt, pending).items }));
             }
           }
         } catch {
-          // Hydration is best-effort; local state remains.
+          errors.push("exercise_history:network");
         }
+
+        set((s) => ({
+          sync: {
+            ...s.sync,
+            hydrating: false,
+            hydratedFor: errors.length === 0 ? userId : s.sync.hydratedFor,
+            lastSyncedAt: new Date().toISOString(),
+            lastError: errors.length > 0 ? errors.join(", ") : null,
+          },
+        }));
+        await get().refreshSync();
       },
       toggleTeam: (id) =>
         set((s) => ({
@@ -798,7 +1101,12 @@ export const useGymStore = create<GymState>()(
       setSubscription: (subscription) => set({ subscription }),
 
       exportData: () => JSON.stringify(get(), null, 2),
-      resetAccount: () => set({ ...initialState(), levelUp: null }),
+      resetAccount: () => {
+        // An explicit account reset is the one place where the durable queue is wiped:
+        // keeping it would re-upload data the user asked to remove.
+        void clearQueue();
+        set({ ...initialState(), levelUp: null });
+      },
     }),
     {
       name: "gymquest-demo-v1",
@@ -834,19 +1142,23 @@ export const useLevel = () => {
   return computeLevel(totalXp);
 };
 
-// Drain the offline sync queue on reconnect (client only).
+// Drain the offline queue on reconnect (client only). Draining is account-scoped, so
+// operations from any other account stay parked.
 if (typeof window !== "undefined") {
+  let scheduled = false;
   const drain = () => {
-    if (!navigator.onLine) return;
-    void (async () => {
-      const { loadQueue, processQueue, executeOperation } = await import("./offline-sync");
-      const queue = await loadQueue();
-      if (queue.length === 0) return;
-      await processQueue(queue, executeOperation);
-    })();
+    if (!navigator.onLine || scheduled) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      void useGymStore.getState().flushQueue();
+    }, 0);
   };
   window.addEventListener("online", drain);
-  // Attempt a drain on initial load.
-  setTimeout(drain, 2000);
+  window.addEventListener("focus", drain);
+  // Attempt a drain on initial load and refresh the visible sync counters.
+  setTimeout(() => {
+    void useGymStore.getState().refreshSync().then(() => useGymStore.getState().flushQueue());
+  }, 2000);
 }
 

@@ -148,7 +148,7 @@ export default function ExerciseDetailPage() {
       <Card className="p-4">
         <SectionTitle title="Technique & safety" />
         <div className="mt-3 space-y-3 text-sm">
-          <p className="border-l-2 border-ember bg-ember/5 p-3 text-ember">Safety: {guide.safety}</p>
+          <p className="border-l-2 border-ember bg-ember/5 p-3 text-ember-700">Safety: {guide.safety}</p>
           <p className="text-muted"><span className="mono-label text-chalk">Tip:</span> {guide.tip}</p>
         </div>
         {guide.commonMistakes && guide.commonMistakes.length > 0 ? (

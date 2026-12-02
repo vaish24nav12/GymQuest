@@ -24,6 +24,11 @@ export default function SettingsPage() {
   const signOut = useGymStore((s) => s.signOut);
   const exportData = useGymStore((s) => s.exportData);
   const resetAccount = useGymStore((s) => s.resetAccount);
+  const sync = useGymStore((s) => s.sync);
+  const isDemo = useGymStore((s) => s.isDemo);
+  const retryFailedSync = useGymStore((s) => s.retryFailedSync);
+  const hydrateFromCloud = useGymStore((s) => s.hydrateFromCloud);
+  const flushQueue = useGymStore((s) => s.flushQueue);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [aboutModal, setAboutModal] = useState<"privacy" | "terms" | "help" | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
@@ -150,6 +155,59 @@ export default function SettingsPage() {
               <Link href="/onboarding"><Button variant="ghost" icon="Sparkles">Replay onboarding</Button></Link>
               <Button variant="ghost" icon="LogOut" onClick={() => setConfirmSignOut(true)}>Sign out</Button>
             </div>
+          </Card>
+
+          <Card className="p-5">
+            <SectionTitle
+              eyebrow="Synchronisation"
+              title="Cloud sync"
+              subtitle={isDemo ? "Demo Mode keeps everything on this device." : "Your changes are queued locally and replayed when you are online."}
+            />
+            <dl className="space-y-3 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">Status</dt>
+                <dd className="font-medium text-ink" aria-live="polite">
+                  {isDemo
+                    ? "Local only"
+                    : sync.hydrating
+                      ? "Restoring from cloud…"
+                      : sync.status === "error" || sync.failed > 0
+                        ? "Needs attention"
+                        : sync.pending > 0
+                          ? "Changes waiting"
+                          : sync.status === "offline"
+                            ? "Offline"
+                            : "Up to date"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4"><dt className="text-muted">Waiting to upload</dt><dd className="font-medium text-ink">{sync.pending}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-muted">Failed operations</dt><dd className="font-medium text-ink">{sync.failed}</dd></div>
+              {sync.parked > 0 && (
+                <div className="flex justify-between gap-4"><dt className="text-muted">Other account</dt><dd className="text-right text-chalk">{sync.parked} kept for later</dd></div>
+              )}
+              {sync.blocked > 0 && (
+                <div className="flex justify-between gap-4"><dt className="text-muted">Unowned</dt><dd className="text-right text-chalk">{sync.blocked} never uploaded</dd></div>
+              )}
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted">Last restored</dt>
+                <dd className="text-right text-chalk">{sync.lastSyncedAt ? new Date(sync.lastSyncedAt).toLocaleString() : "Not yet"}</dd>
+              </div>
+            </dl>
+            {sync.lastError && !isDemo && (
+              <p className="mt-3 text-xs leading-relaxed text-muted">Last error: {sync.lastError}</p>
+            )}
+            {!isDemo && (
+              <div className="mt-5 flex flex-wrap gap-2">
+                <Button variant="ghost" icon="RotateCcw" onClick={() => { void flushQueue(); }}>Sync now</Button>
+                <Button variant="ghost" icon="Download" onClick={() => { void hydrateFromCloud({ force: true }); }}>Restore from cloud</Button>
+                {sync.failed > 0 && (
+                  <Button variant="ghost" icon="RotateCcw" onClick={() => { void retryFailedSync(); }}>Retry failed</Button>
+                )}
+              </div>
+            )}
+            <p className="mt-4 text-xs leading-relaxed text-muted">
+              Pending changes are saved on this device first. Signing out keeps them for the account that made them; they are never uploaded under another account.
+            </p>
           </Card>
 
           <Card className="p-5">

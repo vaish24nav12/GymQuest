@@ -112,8 +112,43 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!isAuthenticated || isDemo) return;
-    const hydrate = useGymStore.getState().hydrateFromCloud;
-    void hydrate();
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void (async () => {
+      const { createClient, supabaseConfigured } = await import("@/lib/supabase/client");
+      if (supabaseConfigured) {
+        try {
+          const supabase = createClient();
+          const { data } = (await supabase?.auth.getUser()) ?? { data: { user: null } };
+          if (active && data.user) {
+            useGymStore.getState().setAuthUser({
+              id: data.user.id,
+              email: data.user.email ?? undefined,
+              username: (data.user.user_metadata?.username as string | undefined) ?? undefined,
+            });
+          } else if (active) {
+            // No live session: an expired or revoked cookie. Return to the login gate.
+            // Queued operations stay parked on this device for the account that made them.
+            useGymStore.getState().signOut();
+            return;
+          }
+          // Session expiry mid-use: return to the login gate instead of leaving stale
+          // account data on screen.
+          const { data: listener } = supabase?.auth.onAuthStateChange((event) => {
+            if (event === "SIGNED_OUT") useGymStore.getState().signOut();
+          }) ?? { data: { subscription: null } };
+          unsubscribe = () => listener?.subscription?.unsubscribe();
+        } catch {
+          // Identity could not be resolved. Sync stays blocked by flushQueue's guard.
+        }
+      }
+      if (!active) return;
+      await useGymStore.getState().hydrateFromCloud();
+    })();
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [isAuthenticated, isDemo]);
 
   // Apply the preference, follow the OS when set to System, and keep the
@@ -213,7 +248,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </aside>
 
-      <div className="relative z-10 lg:ml-60">
+      <div className="relative z-40 lg:ml-60">
         <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-line bg-bg/95 px-3 backdrop-blur sm:gap-3 sm:px-6 lg:px-8">
           <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="GymQuest home">
             <span className="flex h-8 w-8 items-center justify-center bg-signal text-on-signal">

@@ -7,6 +7,9 @@ const prefsSchema = z.object({
   soundEnabled: z.boolean().optional(),
   reducedMotion: z.boolean().optional(),
   quietHours: z.boolean().optional(),
+  notifications: z.record(z.string(), z.boolean()).optional(),
+  privacy: z.record(z.string(), z.boolean()).optional(),
+  accessibilityNeeds: z.array(z.string().max(60)).max(30).optional(),
 });
 
 /** Get preferences for the authenticated user. */
@@ -43,6 +46,9 @@ export async function POST(request: Request) {
   if (input.soundEnabled !== undefined) update.sound_enabled = input.soundEnabled;
   if (input.reducedMotion !== undefined) update.reduced_motion = input.reducedMotion;
   if (input.quietHours !== undefined) update.quiet_hours = input.quietHours;
+  if (input.notifications !== undefined) update.notifications = input.notifications;
+  if (input.privacy !== undefined) update.privacy = input.privacy;
+  if (input.accessibilityNeeds !== undefined) update.accessibility_needs = input.accessibilityNeeds;
 
   const { error } = await admin
     .from("user_preferences")

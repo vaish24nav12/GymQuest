@@ -14,7 +14,7 @@ export function ReferenceBodyFocus() {
       <p className="section-code">Body Focus</p>
       <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Target muscle groups">
         {BODY_FOCUS_OPTIONS.map((option) => (
-          <Link key={option.id} href={`/routines/${option.id}`} onClick={() => setSelected(option.id)} aria-pressed={option.id === selected} className="block">
+          <Link key={option.id} href={`/routines/${option.id}`} onClick={() => setSelected(option.id)} className="block">
             <span
               className={cn(
                 "block min-h-11 border px-3 py-2 font-mono text-[10px] uppercase tracking-widest transition-colors",

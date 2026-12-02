@@ -160,11 +160,13 @@ export function ProgressBar({
   tone = "signal",
   className,
   animated = true,
+  label = "Progress",
 }: {
   value: number;
   tone?: "signal" | "ember" | "mint" | "amber";
   className?: string;
   animated?: boolean;
+  label?: string;
 }) {
   const motionEnabled = useMotionEnabled();
   const colors = {
@@ -178,6 +180,7 @@ export function ProgressBar({
     <div
       className={cn("h-2 w-full overflow-hidden bg-surface-3", className)}
       role="progressbar"
+      aria-label={label}
       aria-valuenow={Math.round(target)}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -238,7 +241,7 @@ export function Modal({
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6"
+          className="fixed inset-0 z-[60] flex items-end justify-center p-0 sm:items-center sm:p-6"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: motionEnabled ? 0.12 : 0, ease: [0.7, 0, 0.84, 0] } }}

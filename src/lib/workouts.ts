@@ -50,6 +50,8 @@ export interface WorkoutSession {
   planName?: string;
   sets: WorkoutSet[];
   note?: string;
+  /** Server revision timestamp used for conflict resolution. */
+  updatedAt?: string;
 }
 
 export interface PlanDay {
@@ -64,6 +66,8 @@ export interface WorkoutPlan {
   days: PlanDay[];
   custom?: boolean;
   createdAt: string;
+  /** Server revision timestamp used for conflict resolution. */
+  updatedAt?: string;
 }
 
 export const EXERCISE_GUIDES: ExerciseGuide[] = [

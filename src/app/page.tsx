@@ -283,7 +283,7 @@ export default function HomePage() {
           {nextDay && (
             <p className="border-l-2 border-signal pl-3 text-xs text-muted">
               Next up: <span className="text-chalk">{nextDay.name}</span> · {nextDay.exercises.length} exercises.{" "}
-              <Link href={`/workouts?plan=${data.activePlan!.id}&day=${data.workoutSessions.length % Math.max(1, data.activePlan!.days.length)}&tab=log`} className="text-signal-300 hover:underline">
+              <Link href={`/workouts?plan=${data.activePlan!.id}&day=${data.workoutSessions.length % Math.max(1, data.activePlan!.days.length)}&tab=log`} className="text-signal-300 underline">
                 Log it →
               </Link>
             </p>
