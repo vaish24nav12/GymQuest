@@ -11,6 +11,8 @@ This SQL is **additive and non-destructive**, **repeatable**, preserves existing
 ```sql
 -- GymQuest Phase 2K prepared safe migration. NOT APPLIED.
 -- Additive, idempotent, preserves existing data. Requires explicit authorization.
+-- For every new table: revoke all from anon, public; grant CRUD to authenticated only.
+-- Keeps RLS enabled + ownership policies. Does not disable RLS, grant anon, or add permissive policies.
 -- Run once in a single transaction in Supabase SQL Editor after backup.
 
 begin;
@@ -34,6 +36,7 @@ create policy "saved exercises own" on public.saved_exercises
   for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+revoke all on public.saved_exercises from anon, public;
 grant select, insert, update, delete on public.saved_exercises to authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -67,6 +70,7 @@ create policy "exercise history own" on public.exercise_history
   for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+revoke all on public.exercise_history from anon, public;
 grant select, insert, update, delete on public.exercise_history to authenticated;
 
 -- NOTE: repo phase2i.sql has `update ... set session_id=note ...`. Omitted for safety.
@@ -97,6 +101,7 @@ create policy "personal routines own" on public.personal_routines
   for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+revoke all on public.personal_routines from anon, public;
 grant select, insert, update, delete on public.personal_routines to authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -116,6 +121,7 @@ create policy "sync state own" on public.sync_state
   for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+revoke all on public.sync_state from anon, public;
 grant select, insert, update, delete on public.sync_state to authenticated;
 
 -- ---------------------------------------------------------------------------
@@ -158,6 +164,7 @@ commit;
 2. Omits `update public.exercise_history set session_id = note where session_id is null and note is not null;` (`phase2i.sql` backfill) to satisfy "no data modification". On live, `exercise_history` is absent/empty so it is a no-op there; on a populated DB it would modify rows. Add separately + review if desired.
 3. Includes app-required `phase2i` extras (`exercise_history.client_id/session_id/updated_at`, `personal_routines.client_id/deleted_at`, `activity_sessions` indexes) and matching `phase2` RLS/grants, so a single safe migration need not rely on the invalid `phase2.sql` + backfill `phase2i.sql`.
 4. `user_preferences_theme_check` widened to `('light','dark','system','midnight','aurora','ember')`; existing `midnight` rows preserved; app `normalizeTheme` maps unknown→`system`.
+5. **Explicit `revoke all on public.<table> from anon, public;` before `grant select, insert, update, delete to authenticated;` for every new table.** Keeps RLS enabled + ownership policies; no `anon`, no `public`, no `using(true)`, no permissive policy, no `disable row level security`, no data change. `service_role` is not revoked.
 
 ## Re-applying repo files instead (only after review)
 

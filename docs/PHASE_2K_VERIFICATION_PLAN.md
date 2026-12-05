@@ -61,23 +61,59 @@ New tables FK `user_id → public.users(id) on delete cascade`. `activity_sessio
 ### RLS enabled + ownership policies
 
 ```sql
-select relname, relrowsecurity from pg_class
-where oid in ('public.saved_exercises','public.exercise_history','public.personal_routines','public.sync_state','public.activity_sessions','public.user_preferences'::regclass);
--- relrowsecurity = true for all
+select relname, relrowsecurity
+from pg_class
+where oid in (
+  'public.saved_exercises'::regclass,
+  'public.exercise_history'::regclass,
+  'public.personal_routines'::regclass,
+  'public.sync_state'::regclass,
+  'public.activity_sessions'::regclass,
+  'public.user_preferences'::regclass
+);
 select schemaname, tablename, policyname, roles, cmd, qual, with_check
 from pg_policies where schemaname='public'
  and tablename in ('saved_exercises','exercise_history','personal_routines','sync_state','activity_sessions','user_preferences');
 ```
+Expected result: `relrowsecurity = true` for all six tables.
 - one `... own` / `preferences own` per new table + `activity_sessions own` + `preferences own`.
 - `roles={authenticated}`; `cmd=ALL`; `qual` and `with_check` `(user_id = auth.uid())` (preferences `user_id = auth.uid()`). No `true`. No `anon`/`public`. No duplicate same-name policy. `preferences own` not duplicated.
 
 ### Grants
 
 ```sql
-select grantee, table_name, privilege_type from information_schema.role_table_grants
-where table_schema='public' and table_name in (...) order by 1,2;
+select
+  t.table_name,
+  r.role_name,
+  p.privilege_type,
+  has_table_privilege(
+    r.role_name,
+    'public.' || t.table_name,
+    p.privilege_type
+  ) as allowed
+from (
+  values
+    ('saved_exercises'),
+    ('exercise_history'),
+    ('personal_routines'),
+    ('sync_state'),
+    ('activity_sessions'),
+    ('user_preferences')
+) as t(table_name)
+cross join (
+  values ('anon'), ('authenticated')
+) as r(role_name)
+cross join (
+  values ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')
+) as p(privilege_type)
+order by t.table_name, r.role_name, p.privilege_type;
 ```
-`authenticated` has select/insert/update/delete; `anon` has none.
+Expected results:
+- `anon` has no effective table privileges on the listed tables (`allowed = false` for every `anon` row). `has_table_privilege` includes privileges inherited from `PUBLIC`, so this catches `PUBLIC` grants that `information_schema.role_table_grants` would miss. No `grant ... to anon`, no `to public`.
+- `authenticated` has required CRUD on the four new tables (`saved_exercises`, `exercise_history`, `personal_routines`, `sync_state`): `SELECT/INSERT/UPDATE/DELETE = true`.
+- Existing `activity_sessions` and `user_preferences` are checked against their intended existing configuration, not blindly changed. (Base schema grants `authenticated` CRUD on `activity_sessions` and `preferences own`; this migration does not revoke or grant on those tables. Confirm current `allowed` values match existing policy; do not infer a regression.)
+
+Ownership policies are checked separately in `pg_policies` above; table privileges alone do not bypass RLS.
 
 ### Theme default
 
